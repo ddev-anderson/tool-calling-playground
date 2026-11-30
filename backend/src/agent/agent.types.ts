@@ -9,7 +9,7 @@ import type {
   ToolCallRecord,
 } from "../execution/execution.types";
 import type { ToolExecutor } from "../execution/tool-executor.service";
-import type { LlmClient } from "../llm/llm.types";
+import type { LlmClient, LlmToolCall } from "../llm/llm.types";
 import type { ToolRegistry } from "../tools/tools.registry";
 
 export const AgentRunRequestSchema = z
@@ -23,6 +23,25 @@ export const AgentRunRequestSchema = z
   .strict();
 
 export type AgentRunRequest = z.infer<typeof AgentRunRequestSchema>;
+
+export const ApprovalDecisionSchema = z
+  .object({
+    decision: z.enum(["approve", "reject"]),
+  })
+  .strict();
+
+export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>["decision"];
+
+export interface ApprovalRequiredBatch {
+  iteration: number;
+  toolCalls: LlmToolCall[];
+  approvalToolCalls: LlmToolCall[];
+  permissions: string[];
+}
+
+export type AgentLoopOutcome =
+  | { kind: "completed" }
+  | { kind: "approval_required"; batch: ApprovalRequiredBatch };
 
 export interface AgentRunState {
   id: string;
@@ -40,6 +59,7 @@ export interface AgentRunState {
   fallbackUsed: boolean;
   error: ExecutionError | null;
   startedAt: string;
+  startedAtMs: number;
   completedAt: string | null;
 }
 
@@ -50,4 +70,5 @@ export interface AgentServiceDependencies {
   provider: string;
   model: string;
   limits: AgentLimits;
+  approvalTtlMs?: number;
 }

@@ -4,7 +4,11 @@ import {
   type ServerResponse,
 } from "node:http";
 import { AgentService } from "./agent/agent.service";
-import { AgentRunRequestSchema } from "./agent/agent.types";
+import {
+  AgentRunRequestSchema,
+  ApprovalDecisionSchema,
+} from "./agent/agent.types";
+import { ApprovalError } from "./agent/approval.store";
 import { env } from "./config/env";
 import { InMemoryRateLimiter } from "./execution/rate-limiter.service";
 import { ToolExecutor } from "./execution/tool-executor.service";
@@ -36,9 +40,15 @@ const retryPolicy = {
 };
 const registry = createDefaultToolRegistry();
 const validator = new ToolValidator();
+const grantedPermissions = new Set(
+  env.AGENT_PERMISSIONS.split(",")
+    .map((permission) => permission.trim())
+    .filter((permission) => permission.length > 0),
+);
 const executor = new ToolExecutor(registry, validator, {
   retryPolicy,
   defaultTimeoutMs: env.TOOL_DEFAULT_TIMEOUT_MS,
+  grantedPermissions,
 });
 const primaryLlm = new DeepSeekLlmService({
   apiKey: env.DEEPSEEK_API_KEY,
@@ -73,6 +83,7 @@ const agent = new AgentService({
     maxIterations: env.MAX_AGENT_ITERATIONS,
     maxToolCalls: env.MAX_TOOL_CALLS,
   },
+  approvalTtlMs: env.APPROVAL_TTL_MS,
 });
 
 async function handleAgentRun(
@@ -118,7 +129,53 @@ async function handleAgentRun(
   }
 
   const result = await agent.run(parsed.data.message);
-  sendJson(response, 200, result);
+  sendJson(
+    response,
+    result.status === "awaiting_approval" ? 202 : 200,
+    result,
+  );
+}
+
+async function handleApprovalDecision(
+  request: IncomingMessage,
+  response: ServerResponse,
+  approvalId: string,
+): Promise<void> {
+  const contentType = request.headers["content-type"] ?? "";
+
+  if (!contentType.toLowerCase().includes("application/json")) {
+    throw new HttpError(
+      415,
+      "unsupported_media_type",
+      "Content-Type must be application/json.",
+    );
+  }
+
+  const body = await readJsonBody(request);
+  const parsed = ApprovalDecisionSchema.safeParse(body);
+
+  if (!parsed.success) {
+    throw new HttpError(
+      400,
+      "validation_error",
+      "Invalid approval decision.",
+      parsed.error.issues.map((issue) => ({
+        path: issue.path.join("."),
+        message: issue.message,
+      })),
+    );
+  }
+
+  const result = await agent.decideApproval(
+    approvalId,
+    parsed.data.decision,
+  );
+
+  sendJson(
+    response,
+    result.status === "awaiting_approval" ? 202 : 200,
+    result,
+  );
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {
@@ -188,6 +245,19 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    const approvalMatch = url.pathname.match(
+      /^\/api\/agent\/approvals\/([^/]+)$/,
+    );
+
+    if (request.method === "POST" && approvalMatch) {
+      await handleApprovalDecision(
+        request,
+        response,
+        decodeURIComponent(approvalMatch[1]!),
+      );
+      return;
+    }
+
     sendJson(response, 404, {
       error: {
         code: "not_found",
@@ -196,6 +266,16 @@ const server = createServer(async (request, response) => {
     });
   } catch (error) {
     if (response.headersSent) {
+      return;
+    }
+
+    if (error instanceof ApprovalError) {
+      sendJson(response, error.statusCode, {
+        error: {
+          code: error.code,
+          message: error.message,
+        },
+      });
       return;
     }
 

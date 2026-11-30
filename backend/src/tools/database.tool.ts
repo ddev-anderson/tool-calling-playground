@@ -142,5 +142,6 @@ export const databaseTool: ToolDefinition<SearchDatabaseInput> = {
   },
   inputSchema: SearchDatabaseInputSchema,
   timeoutMs: 1000,
+  permissions: ["customers:read"],
   execute: (input) => searchCustomers(input),
 };

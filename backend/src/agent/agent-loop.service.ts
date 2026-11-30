@@ -19,7 +19,12 @@ import {
 } from "../llm/llm.types";
 import type { ExecutionTrace } from "../observability/execution-trace.service";
 import type { ToolRegistry } from "../tools/tools.registry";
-import type { AgentRunState } from "./agent.types";
+import type {
+  AgentLoopOutcome,
+  AgentRunState,
+  ApprovalDecision,
+  ApprovalRequiredBatch,
+} from "./agent.types";
 
 interface MappedFailure {
   error: ExecutionError;
@@ -34,9 +39,12 @@ export class AgentLoopService {
     private readonly limits: AgentLimits,
   ) {}
 
-  async run(state: AgentRunState, trace: ExecutionTrace): Promise<void> {
+  async run(
+    state: AgentRunState,
+    trace: ExecutionTrace,
+  ): Promise<AgentLoopOutcome> {
     try {
-      await this.runLoop(state, trace);
+      return await this.runLoop(state, trace);
     } catch (error) {
       const failure = this.mapError(error);
       this.stopWithError(
@@ -46,13 +54,53 @@ export class AgentLoopService {
         "failed",
         failure.terminationReason,
       );
+      return { kind: "completed" };
+    }
+  }
+
+  async resumeAfterApproval(
+    state: AgentRunState,
+    trace: ExecutionTrace,
+    batch: ApprovalRequiredBatch,
+    decision: ApprovalDecision,
+  ): Promise<AgentLoopOutcome> {
+    try {
+      for (const toolCall of batch.approvalToolCalls) {
+        trace.record({
+          type: "approval_resolved",
+          iteration: batch.iteration,
+          toolCallId: toolCall.id,
+          toolName: toolCall.name,
+          status: decision === "approve" ? "success" : "rejected",
+          detail: `Human decision: ${decision}.`,
+        });
+      }
+
+      await this.executeToolBatch(state, trace, batch.toolCalls, {
+        decision,
+        approvalToolCallIds: new Set(
+          batch.approvalToolCalls.map((toolCall) => toolCall.id),
+        ),
+      });
+
+      return await this.runLoop(state, trace);
+    } catch (error) {
+      const failure = this.mapError(error);
+      this.stopWithError(
+        state,
+        trace,
+        failure.error,
+        "failed",
+        failure.terminationReason,
+      );
+      return { kind: "completed" };
     }
   }
 
   private async runLoop(
     state: AgentRunState,
     trace: ExecutionTrace,
-  ): Promise<void> {
+  ): Promise<AgentLoopOutcome> {
     const tools = this.registry.toModelTools();
 
     while (true) {
@@ -70,7 +118,7 @@ export class AgentLoopService {
           "failed",
           "max_iterations",
         );
-        return;
+        return { kind: "completed" };
       }
 
       const response = await this.callModel(state, trace, tools);
@@ -89,7 +137,7 @@ export class AgentLoopService {
           "failed",
           "provider_protocol_error",
         );
-        return;
+        return { kind: "completed" };
       }
 
       if (response.finishReason !== "tool_calls" && response.toolCalls.length > 0) {
@@ -106,12 +154,12 @@ export class AgentLoopService {
           "failed",
           "provider_protocol_error",
         );
-        return;
+        return { kind: "completed" };
       }
 
       if (response.toolCalls.length === 0) {
         this.completeWithText(state, trace, response);
-        return;
+        return { kind: "completed" };
       }
 
       const remainingToolCalls =
@@ -132,10 +180,10 @@ export class AgentLoopService {
           "failed",
           "max_tool_calls",
         );
-        return;
+        return { kind: "completed" };
       }
 
-      const toolRequests = response.toolCalls.map((toolCall) => {
+      for (const toolCall of response.toolCalls) {
         trace.record({
           type: "tool_selected",
           iteration: state.iteration,
@@ -143,24 +191,88 @@ export class AgentLoopService {
           toolName: toolCall.name,
           detail: "The model requested this tool.",
         });
+      }
 
-        return {
-          toolCallId: toolCall.id,
-          toolName: toolCall.name,
-          rawArguments: toolCall.argumentsJson,
-          iteration: state.iteration,
-        };
-      });
-
-      const records = await this.executor.executeBatch(
-        toolRequests,
-        trace.record.bind(trace),
+      const approvalToolCalls = response.toolCalls.filter(
+        (toolCall) =>
+          this.registry.get(toolCall.name)?.requiresApproval === true,
       );
 
-      for (const record of records) {
-        state.toolCalls.push(record);
-        state.messages.push(toToolMessage(record));
+      if (approvalToolCalls.length > 0) {
+        const permissions = [
+          ...new Set(
+            approvalToolCalls.flatMap(
+              (toolCall) =>
+                this.registry.get(toolCall.name)?.permissions ?? [],
+            ),
+          ),
+        ];
+
+        for (const toolCall of approvalToolCalls) {
+          trace.record({
+            type: "approval_required",
+            iteration: state.iteration,
+            toolCallId: toolCall.id,
+            toolName: toolCall.name,
+            status: "pending",
+            detail: "Human approval is required before execution.",
+          });
+        }
+
+        return {
+          kind: "approval_required",
+          batch: {
+            iteration: state.iteration,
+            toolCalls: response.toolCalls,
+            approvalToolCalls,
+            permissions,
+          },
+        };
       }
+
+      await this.executeToolBatch(
+        state,
+        trace,
+        response.toolCalls,
+        null,
+      );
+    }
+  }
+
+  private async executeToolBatch(
+    state: AgentRunState,
+    trace: ExecutionTrace,
+    toolCalls: Array<{
+      id: string;
+      name: string;
+      argumentsJson: string;
+    }>,
+    approval: {
+      decision: ApprovalDecision;
+      approvalToolCallIds: Set<string>;
+    } | null,
+  ): Promise<void> {
+    const toolRequests = toolCalls.map((toolCall) => ({
+      toolCallId: toolCall.id,
+      toolName: toolCall.name,
+      rawArguments: toolCall.argumentsJson,
+      iteration: state.iteration,
+      approvalGranted:
+        approval?.decision === "approve" &&
+        approval.approvalToolCallIds.has(toolCall.id),
+      approvalRejected:
+        approval?.decision === "reject" &&
+        approval.approvalToolCallIds.has(toolCall.id),
+    }));
+
+    const records = await this.executor.executeBatch(
+      toolRequests,
+      trace.record.bind(trace),
+    );
+
+    for (const record of records) {
+      state.toolCalls.push(record);
+      state.messages.push(toToolMessage(record));
     }
   }
 

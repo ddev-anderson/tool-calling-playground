@@ -313,6 +313,106 @@ describe("ToolExecutor", () => {
     expect(events.at(-1)?.status).toBe("timed_out");
   });
 
+  it("rejects a tool when the agent lacks its permission", async () => {
+    const execute = vi.fn();
+    const registry = new ToolRegistry();
+    const tool: ToolDefinition<Record<string, never>> = {
+      name: "protected_tool",
+      description: "Permission-protected test tool",
+      parameters: {
+        type: "object",
+        properties: {},
+        required: [],
+        additionalProperties: false,
+      },
+      inputSchema: z.object({}).strict(),
+      permissions: ["secret:read"],
+      execute,
+    };
+    registry.register(tool);
+    const executor = new ToolExecutor(registry, validator, {
+      grantedPermissions: new Set(["other:permission"]),
+    });
+    const { record } = createRecorder();
+
+    const result = await executor.execute(
+      {
+        toolCallId: "call_protected",
+        toolName: "protected_tool",
+        rawArguments: "{}",
+        iteration: 1,
+      },
+      record,
+    );
+
+    expect(result.status).toBe("rejected");
+    expect(result.error?.category).toBe("permission_error");
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("does not execute an approval-required tool without approval", async () => {
+    const execute = vi.fn(async () => ({ ok: true }));
+    const registry = new ToolRegistry();
+    const tool: ToolDefinition<Record<string, never>> = {
+      name: "approval_tool",
+      description: "Approval-protected test tool",
+      parameters: {
+        type: "object",
+        properties: {},
+        required: [],
+        additionalProperties: false,
+      },
+      inputSchema: z.object({}).strict(),
+      permissions: ["action:request"],
+      requiresApproval: true,
+      execute,
+    };
+    registry.register(tool);
+    const executor = new ToolExecutor(registry, validator, {
+      grantedPermissions: new Set(["action:request"]),
+    });
+    const { record } = createRecorder();
+
+    const unapproved = await executor.execute(
+      {
+        toolCallId: "call_unapproved",
+        toolName: "approval_tool",
+        rawArguments: "{}",
+        iteration: 1,
+      },
+      record,
+    );
+    const rejected = await executor.execute(
+      {
+        toolCallId: "call_rejected",
+        toolName: "approval_tool",
+        rawArguments: "{}",
+        iteration: 1,
+        approvalRejected: true,
+      },
+      record,
+    );
+    const approved = await executor.execute(
+      {
+        toolCallId: "call_approved",
+        toolName: "approval_tool",
+        rawArguments: "{}",
+        iteration: 1,
+        approvalGranted: true,
+      },
+      record,
+    );
+
+    expect(unapproved.status).toBe("rejected");
+    expect(unapproved.error?.category).toBe("permission_error");
+    expect(rejected.status).toBe("rejected");
+    expect(rejected.error?.message).toBe(
+      "The human approver rejected this action.",
+    );
+    expect(approved.status).toBe("success");
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
   it("executes independent tool calls concurrently", async () => {
     const timings = new Map<string, { start: number; end: number }>();
     const registry = new ToolRegistry();

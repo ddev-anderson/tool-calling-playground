@@ -9,6 +9,8 @@ export interface ToolDefinition<TInput> {
   parameters: ToolParameters;
   inputSchema: z.ZodType<TInput>;
   timeoutMs?: number;
+  permissions?: readonly string[];
+  requiresApproval?: boolean;
   execute: (input: TInput) => unknown | Promise<unknown>;
 }
 

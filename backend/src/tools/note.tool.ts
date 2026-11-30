@@ -91,6 +91,7 @@ export function createNoteTool(
     },
     inputSchema: CreateNoteInputSchema,
     timeoutMs: 1000,
+    permissions: ["notes:write"],
     execute: (input) => store.create(input),
   };
 }

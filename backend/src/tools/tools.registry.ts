@@ -2,6 +2,7 @@ import type { ChatCompletionFunctionTool } from "openai/resources/chat/completio
 import { calculatorTool } from "./calculator.tool";
 import { databaseTool } from "./database.tool";
 import { noteTool } from "./note.tool";
+import { sensitiveActionTool } from "./sensitive-action.tool";
 import {
   createWeatherTool,
   weatherTool,
@@ -55,5 +56,6 @@ export function createDefaultToolRegistry(
   );
   registry.register(databaseTool);
   registry.register(noteTool);
+  registry.register(sensitiveActionTool);
   return registry;
 }

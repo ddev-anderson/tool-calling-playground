@@ -22,16 +22,20 @@ export interface ToolCallRequest {
   toolName: string;
   rawArguments: string;
   iteration: number;
+  approvalGranted?: boolean;
+  approvalRejected?: boolean;
 }
 
 export interface ToolExecutorOptions {
   retryPolicy?: RetryPolicy;
   defaultTimeoutMs?: number;
+  grantedPermissions?: ReadonlySet<string>;
 }
 
 export class ToolExecutor {
   private readonly retryPolicy: RetryPolicy;
   private readonly defaultTimeoutMs: number;
+  private readonly grantedPermissions?: ReadonlySet<string>;
 
   constructor(
     private readonly registry: ToolRegistry,
@@ -40,6 +44,7 @@ export class ToolExecutor {
   ) {
     this.retryPolicy = options.retryPolicy ?? DEFAULT_RETRY_POLICY;
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 10_000;
+    this.grantedPermissions = options.grantedPermissions;
   }
 
   /**
@@ -133,6 +138,41 @@ export class ToolExecutor {
       });
 
       return record;
+    }
+
+    if (
+      tool.permissions &&
+      tool.permissions.length > 0 &&
+      this.grantedPermissions &&
+      !tool.permissions.every((permission) =>
+        this.grantedPermissions!.has(permission),
+      )
+    ) {
+      return this.createRejectedRecord(
+        request,
+        startedAt,
+        {
+          category: "permission_error",
+          message: `Tool "${tool.name}" requires permissions that are not granted to this agent.`,
+          retryable: false,
+        },
+        recordTrace,
+      );
+    }
+
+    if (tool.requiresApproval && !request.approvalGranted) {
+      return this.createRejectedRecord(
+        request,
+        startedAt,
+        {
+          category: "permission_error",
+          message: request.approvalRejected
+            ? "The human approver rejected this action."
+            : "The tool requires human approval and was not executed.",
+          retryable: false,
+        },
+        recordTrace,
+      );
     }
 
     const validation = this.validator.parseAndValidate(
@@ -301,6 +341,39 @@ export class ToolExecutor {
     }
 
     throw new Error("Tool execution retry loop exited unexpectedly.");
+  }
+
+  private createRejectedRecord(
+    request: ToolCallRequest,
+    startedAt: string,
+    error: ExecutionError,
+    recordTrace: TraceRecorder,
+  ): ToolCallRecord {
+    const record: ToolCallRecord = {
+      toolCallId: request.toolCallId,
+      toolName: request.toolName,
+      rawArguments: request.rawArguments,
+      arguments: null,
+      status: "rejected",
+      error,
+      iteration: request.iteration,
+      retryCount: 0,
+      validationTimeMs: 0,
+      executionTimeMs: 0,
+      startedAt,
+      finishedAt: new Date().toISOString(),
+    };
+
+    recordTrace({
+      type: "tool_result",
+      iteration: request.iteration,
+      toolCallId: request.toolCallId,
+      toolName: request.toolName,
+      status: "rejected",
+      detail: error.message,
+    });
+
+    return record;
   }
 }
 

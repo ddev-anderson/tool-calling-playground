@@ -12,6 +12,8 @@ const EVENT_LABELS: Record<TraceEventType, string> = {
   tool_retry: "Tool retry",
   tool_execution: "Tool executed",
   tool_result: "Tool result",
+  approval_required: "Approval required",
+  approval_resolved: "Approval resolved",
   final_response: "Final response",
   error: "Execution error",
 };

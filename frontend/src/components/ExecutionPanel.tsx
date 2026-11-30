@@ -1,5 +1,6 @@
 import type {
   AgentExecutionResult,
+  ApprovalRequest,
   ExecutionError,
   ToolCallRecord,
 } from "../types/execution.types";
@@ -19,9 +20,20 @@ import { ToolCallCard } from "./ToolCallCard";
 
 interface ExecutionPanelProps {
   entry: ChatEntry | null;
+  onApprovalDecision: (
+    approvalId: string,
+    decision: "approve" | "reject",
+  ) => void;
+  isDecidingApproval: boolean;
+  approvalError: string | null;
 }
 
-export function ExecutionPanel({ entry }: ExecutionPanelProps) {
+export function ExecutionPanel({
+  entry,
+  onApprovalDecision,
+  isDecidingApproval,
+  approvalError,
+}: ExecutionPanelProps) {
   return (
     <section className="panel execution-panel" aria-label="Execution inspector">
       <header className="panel-header">
@@ -29,7 +41,7 @@ export function ExecutionPanel({ entry }: ExecutionPanelProps) {
           <h2>Execution inspector</h2>
           <p>Backend-owned trace, metrics, and tool results.</p>
         </div>
-        <span className="panel-kicker">Stage 4</span>
+        <span className="panel-kicker">Stage 5</span>
       </header>
 
       <div className="execution-scroll">
@@ -40,7 +52,12 @@ export function ExecutionPanel({ entry }: ExecutionPanelProps) {
         ) : entry.status === "request-error" ? (
           <RequestErrorState entry={entry} />
         ) : entry.execution ? (
-          <ExecutionContent execution={entry.execution} />
+          <ExecutionContent
+            execution={entry.execution}
+            onApprovalDecision={onApprovalDecision}
+            isDecidingApproval={isDecidingApproval}
+            approvalError={approvalError}
+          />
         ) : (
           <EmptyState />
         )}
@@ -51,8 +68,17 @@ export function ExecutionPanel({ entry }: ExecutionPanelProps) {
 
 function ExecutionContent({
   execution,
+  onApprovalDecision,
+  isDecidingApproval,
+  approvalError,
 }: {
   execution: AgentExecutionResult;
+  onApprovalDecision: (
+    approvalId: string,
+    decision: "approve" | "reject",
+  ) => void;
+  isDecidingApproval: boolean;
+  approvalError: string | null;
 }) {
   const usageHint = execution.usage ? "Provider-reported" : "Not reported";
   const hasMockData = execution.toolCalls.some((toolCall) =>
@@ -81,6 +107,15 @@ function ExecutionContent({
         <span className="field-label">User input</span>
         <p>{execution.userInput}</p>
       </div>
+
+      {execution.approval ? (
+        <ApprovalCard
+          approval={execution.approval}
+          onDecision={onApprovalDecision}
+          isDeciding={isDecidingApproval}
+          error={approvalError}
+        />
+      ) : null}
 
       <div className="metrics-grid">
         <MetricCard
@@ -190,7 +225,9 @@ function ExecutionContent({
         </div>
         {execution.toolCalls.length === 0 ? (
           <div className="empty-card">
-            No tool selected. The model answered directly.
+            {execution.approval
+              ? "No tool has executed yet. The sensitive action is waiting for human approval."
+              : "No tool selected. The model answered directly."}
           </div>
         ) : (
           toolCallGroups.map((group) => (
@@ -220,13 +257,21 @@ function ExecutionContent({
         </div>
         {execution.finalResponse ? (
           <div className="response-card">{execution.finalResponse}</div>
+        ) : execution.approval ? (
+          <div className="empty-card">
+            No final response yet. The execution is paused until a human
+            approves or rejects the sensitive action.
+          </div>
         ) : (
           <div className="empty-card">No final response was produced.</div>
         )}
       </section>
 
       <p className="timing-note">
-        Completed {formatTimestamp(execution.completedAt)} · total backend time{" "}
+        {execution.completedAt
+          ? `Completed ${formatTimestamp(execution.completedAt)}`
+          : "Paused awaiting human approval"}
+        {" · "}total backend time{" "}
         {formatDuration(execution.executionTimeMs)}.
       </p>
     </div>
@@ -248,6 +293,98 @@ function groupToolCallsByIteration(
     iteration,
     calls,
   }));
+}
+
+function ApprovalCard({
+  approval,
+  onDecision,
+  isDeciding,
+  error,
+}: {
+  approval: ApprovalRequest;
+  onDecision: (approvalId: string, decision: "approve" | "reject") => void;
+  isDeciding: boolean;
+  error: string | null;
+}) {
+  return (
+    <section className="approval-card" aria-labelledby="approval-heading">
+      <div className="approval-header">
+        <div>
+          <span className="eyebrow">Human approval required</span>
+          <h3 id="approval-heading">
+            {approval.toolCalls.length} sensitive action
+            {approval.toolCalls.length === 1 ? "" : "s"} paused
+          </h3>
+        </div>
+        <StatusBadge status="awaiting_approval" />
+      </div>
+
+      <p className="approval-copy">
+        The model requested this action. The backend will not execute it
+        until you approve it.
+      </p>
+
+      <div className="approval-calls">
+        {approval.toolCalls.map((toolCall) => (
+          <div className="approval-call" key={toolCall.toolCallId}>
+            <div className="approval-call-head">
+              <code>{toolCall.toolName}</code>
+              <span>
+                {toolCall.permissions.length > 0
+                  ? toolCall.permissions.join(", ")
+                  : "no permissions"}
+              </span>
+            </div>
+            <pre className="json-block">
+              <code>
+                {toolCall.arguments !== null
+                  ? JSON.stringify(toolCall.arguments, null, 2)
+                  : toolCall.rawArguments || "(empty)"}
+              </code>
+            </pre>
+          </div>
+        ))}
+      </div>
+
+      <div className="approval-meta">
+        <span>
+          Required permissions:{" "}
+          {approval.permissions.join(", ") || "none"}
+        </span>
+        <span>Expires: {formatTimestamp(approval.expiresAt)}</span>
+      </div>
+
+      {error ? (
+        <p className="approval-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="approval-actions">
+        <button
+          type="button"
+          className="primary-button"
+          disabled={isDeciding}
+          onClick={() => onDecision(approval.approvalId, "approve")}
+        >
+          {isDeciding ? "Submitting…" : "Approve and execute"}
+        </button>
+        <button
+          type="button"
+          className="danger-button"
+          disabled={isDeciding}
+          onClick={() => onDecision(approval.approvalId, "reject")}
+        >
+          Reject
+        </button>
+      </div>
+
+      <p className="approval-note">
+        The model cannot approve its own request. The decision is validated
+        by the backend and is valid for one use only.
+      </p>
+    </section>
+  );
 }
 
 function ExecutionErrorCard({ error }: { error: ExecutionError }) {

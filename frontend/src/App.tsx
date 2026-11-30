@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { ChatPanel } from "./components/ChatPanel";
 import { ExecutionPanel } from "./components/ExecutionPanel";
-import { runAgent } from "./services/api";
+import {
+  decideApproval,
+  runAgent,
+  type ApprovalDecision,
+} from "./services/api";
 import type { ChatEntry } from "./types/ui.types";
 
 const SUGGESTIONS = [
@@ -9,6 +13,7 @@ const SUGGESTIONS = [
   "What is the weather in São Paulo?",
   "Find customer 123.",
   "Get the weather in São Paulo and double the temperature.",
+  "Archive the demo workspace because it is no longer needed.",
 ];
 
 function App() {
@@ -16,6 +21,8 @@ function App() {
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isDecidingApproval, setIsDecidingApproval] = useState(false);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
 
   const selectedEntry =
     entries.find((entry) => entry.id === selectedEntryId) ?? null;
@@ -37,6 +44,7 @@ function App() {
     setSelectedEntryId(localId);
     setInput("");
     setIsSubmitting(true);
+    setApprovalError(null);
 
     try {
       const result = await runAgent(message);
@@ -74,6 +82,44 @@ function App() {
     }
   }
 
+  async function handleApprovalDecision(
+    approvalId: string,
+    decision: ApprovalDecision,
+  ): Promise<void> {
+    if (isDecidingApproval) {
+      return;
+    }
+
+    setIsDecidingApproval(true);
+    setApprovalError(null);
+
+    try {
+      const result = await decideApproval(approvalId, decision);
+
+      setEntries((current) =>
+        current.map((entry) =>
+          entry.id === result.id
+            ? {
+                id: result.id,
+                userInput: entry.userInput,
+                status: "complete",
+                execution: result,
+              }
+            : entry,
+        ),
+      );
+      setSelectedEntryId(result.id);
+    } catch (error) {
+      setApprovalError(
+        error instanceof Error
+          ? error.message
+          : "Unable to submit the approval decision.",
+      );
+    } finally {
+      setIsDecidingApproval(false);
+    }
+  }
+
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -89,7 +135,7 @@ function App() {
             </p>
           </div>
         </div>
-        <span className="stage-badge">Stage 4 · Reliability</span>
+        <span className="stage-badge">Stage 5 · Security</span>
       </header>
 
       <main className="workspace">
@@ -106,7 +152,14 @@ function App() {
           suggestions={SUGGESTIONS}
           onSuggestion={setInput}
         />
-        <ExecutionPanel entry={selectedEntry} />
+        <ExecutionPanel
+          entry={selectedEntry}
+          onApprovalDecision={(approvalId, decision) => {
+            void handleApprovalDecision(approvalId, decision);
+          }}
+          isDecidingApproval={isDecidingApproval}
+          approvalError={approvalError}
+        />
       </main>
     </div>
   );

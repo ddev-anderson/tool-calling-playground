@@ -31,6 +31,18 @@ const EnvSchema = z.object({
     .max(3600000)
     .default(60000),
   DEEPSEEK_FALLBACK_MODEL: z.string().trim().default(""),
+  AGENT_PERMISSIONS: z
+    .string()
+    .trim()
+    .default(
+      "calculation:execute,weather:read,customers:read,notes:write,actions:request",
+    ),
+  APPROVAL_TTL_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .max(3600000)
+    .default(300000),
 });
 
 const parsed = EnvSchema.safeParse(process.env);

@@ -15,6 +15,8 @@ export function statusLabel(status: StatusValue): string {
       return "Rejected";
     case "incomplete":
       return "Incomplete";
+    case "awaiting_approval":
+      return "Awaiting approval";
     case "running":
       return "Running";
     case "pending":
@@ -34,6 +36,8 @@ export function statusIcon(status: StatusValue): string {
       return "!";
     case "incomplete":
       return "…";
+    case "awaiting_approval":
+      return "⏸";
     case "running":
       return "◌";
     case "pending":
@@ -53,6 +57,7 @@ export function statusTone(status: StatusValue): string {
       return "rejected";
     case "incomplete":
     case "timed_out":
+    case "awaiting_approval":
       return "warning";
     case "running":
       return "running";

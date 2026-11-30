@@ -18,6 +18,8 @@ export class ApiRequestError extends Error {
   }
 }
 
+export type ApprovalDecision = "approve" | "reject";
+
 export async function runAgent(
   message: string,
 ): Promise<AgentExecutionResult> {
@@ -45,6 +47,55 @@ export async function runAgent(
     throw new ApiRequestError(
       envelope?.error?.message ??
         `The backend request failed with HTTP ${response.status}.`,
+      response.status,
+    );
+  }
+
+  if (
+    payload === null ||
+    typeof payload !== "object" ||
+    !("id" in payload)
+  ) {
+    throw new ApiRequestError(
+      "The backend returned an invalid execution payload.",
+      response.status,
+    );
+  }
+
+  return payload as AgentExecutionResult;
+}
+
+export async function decideApproval(
+  approvalId: string,
+  decision: ApprovalDecision,
+): Promise<AgentExecutionResult> {
+  let response: Response;
+
+  try {
+    response = await fetch(
+      `/api/agent/approvals/${encodeURIComponent(approvalId)}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ decision }),
+      },
+    );
+  } catch {
+    throw new ApiRequestError(
+      "Could not reach the backend to submit the approval.",
+      0,
+    );
+  }
+
+  const payload: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    const envelope = payload as ErrorEnvelope | null;
+    throw new ApiRequestError(
+      envelope?.error?.message ??
+        `The approval request failed with HTTP ${response.status}.`,
       response.status,
     );
   }

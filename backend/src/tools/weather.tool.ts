@@ -173,6 +173,7 @@ export function createWeatherTool(
     },
     inputSchema: WeatherInputSchema,
     timeoutMs: 10000,
+    permissions: ["weather:read"],
     execute: (input) => getWeather(input, fetcher),
   };
 }

@@ -4,7 +4,7 @@ An educational full-stack laboratory for observing how an LLM requests tools and
 
 > The model proposes. The backend validates, authorizes, and executes.
 
-**Current stage:** Stage 4 — reliability and advanced execution.
+**Current stage:** Stage 5 — security, permissions, and human control.
 
 ## What the playground demonstrates
 
@@ -19,7 +19,8 @@ A single user request produces a complete, inspectable tool-calling run:
 7. The backend returns one `tool` message per call, correlated by `tool_call_id`.
 8. The model receives the tool results and either requests another tool round or produces the final answer.
 9. The Agent Loop repeats within configured iteration and tool-call limits.
-10. The dashboard renders every iteration, parallel batch, retry, timeout, tool result, token total, and backend timing.
+10. Tools marked `requiresApproval` pause the run with `awaiting_approval`; the backend releases the action only after a separate human approval decision.
+11. The dashboard renders every iteration, parallel batch, retry, timeout, approval, tool result, token total, and backend timing.
 
 The backend never executes model-generated code. Each tool is a normal TypeScript function selected through a central registry.
 
@@ -31,8 +32,11 @@ The backend never executes model-generated code. Each tool is a normal TypeScrip
 | `get_weather` | `city` | Current **real** weather for any city via the Open-Meteo API, including geocoding |
 | `search_database` | `query` | Searches an in-memory **fictional** customer database by ID, name, or email |
 | `create_note` | `title`, `body`, `idempotencyKey` | Creates a safe in-memory note; repeated keys prevent duplicate side effects |
+| `request_sensitive_action` | `action`, `reason` | Simulated sensitive action that **requires backend-enforced human approval** before execution |
 
-Weather data comes from [Open-Meteo](https://open-meteo.com/) and includes provider attribution and the observation time. There is no city allowlist. Customer records are still fictional and include `"mock": true`; the dashboard labels those results as mock data. Notes are process-local and exist only for the lifetime of the backend process.
+Weather data comes from [Open-Meteo](https://open-meteo.com/) and includes provider attribution and the observation time. There is no city allowlist. Customer records are still fictional and include `"mock": true`; the dashboard labels those results as mock data. Notes are process-local and exist only for the lifetime of the backend process. The sensitive action is simulated and has no real side effects.
+
+Each tool declares backend-enforced permissions. `request_sensitive_action` declares `actions:request` and `requiresApproval: true`; without a human approval decision, the executor refuses to run it.
 
 ## Architecture
 
@@ -51,8 +55,9 @@ DeepSeek via the OpenAI-compatible API
    │  assistant message with tool_calls
    ▼
 Tool executor
-   ├─ registry lookup (calculate, get_weather, search_database)
+   ├─ registry lookup + permission check
    ├─ JSON.parse + Zod validation
+   ├─ requires approval? ── yes ──► pause → human approve/reject → resume
    ├─ selected tool execution
    └─ structured tool result
    │
@@ -143,6 +148,8 @@ Vite proxies `/api` to the backend, so the browser never receives the DeepSeek k
 | `RATE_LIMIT_MAX_REQUESTS` | no | `20` | Agent requests allowed per window per client |
 | `RATE_LIMIT_WINDOW_MS` | no | `60000` | In-memory rate-limit window |
 | `DEEPSEEK_FALLBACK_MODEL` | no | empty | Optional fallback model after retryable primary failure |
+| `AGENT_PERMISSIONS` | no | all demo permissions | Comma-separated permissions granted to the backend agent |
+| `APPROVAL_TTL_MS` | no | `300000` | Lifetime of a pending human approval |
 
 `deepseek-v4-flash` is accepted by DeepSeek as a legacy alias; the current documented model ID is `deepseek-flash`.
 
@@ -211,7 +218,39 @@ The response is the complete execution contract:
 }
 ```
 
-The values above are illustrative; actual IDs, timings, and token counts come from the real run. A run may contain more than two iterations and more than one tool call. See the Stage 4 document for reliability behavior, retries, timeouts, fallback, idempotency, and rate limiting.
+The values above are illustrative; actual IDs, timings, and token counts come from the real run. A run may contain more than two iterations and more than one tool call. See the Stage 5 document for security, permissions, approvals, and guardrails.
+
+If a tool requires human approval, the initial response is HTTP `202` with:
+
+```json
+{
+  "status": "awaiting_approval",
+  "terminationReason": "approval_pending",
+  "completedAt": null,
+  "approval": {
+    "approvalId": "approval-id",
+    "toolCalls": [{ "toolName": "request_sensitive_action", "arguments": {} }],
+    "permissions": ["actions:request"],
+    "expiresAt": "2026-01-01T00:05:00.000Z"
+  }
+}
+```
+
+### `POST /api/agent/approvals/:approvalId`
+
+A human approves or rejects the paused action:
+
+```json
+{ "decision": "approve" }
+```
+
+or:
+
+```json
+{ "decision": "reject" }
+```
+
+The backend validates the pending approval, consumes it exactly once, executes the sensitive tool only on `approve`, and resumes the same Agent Loop. The response is another execution result: `202` if another approval is required, otherwise the final `200` result. The model cannot call this endpoint or approve its own action.
 
 ## Tests
 
@@ -229,41 +268,54 @@ npm run lint
 
 Backend tests use an explicit scripted `LlmClient` for agent tests, a local fake HTTP endpoint for the DeepSeek adapter test, and an injected fake weather fetcher for weather/agent tests. They never call the paid DeepSeek API or Open-Meteo. A live provider verification was also run against the configured `.env` key and the real Open-Meteo API, without exposing the key.
 
-Current automated result: **81 backend tests passing**, plus backend type checking and frontend production build/lint.
+Current automated result: **94 backend tests passing**, plus backend type checking and frontend production build/lint.
 
-### Live provider verification
+### Live human-approval verification
 
-The reliability request:
+Request:
 
-> “Get the current weather in Lisbon and Tokyo in the same response, then tell me both temperatures.”
+> “Archive the demo workspace because it is no longer needed.”
 
-produced a real two-iteration Agent Loop with two independent weather calls in the **same parallel batch**:
+The first HTTP response was `202` with:
 
-| Tool call | Iteration | Result | Execution time |
-|---|---|---|---|
-| `get_weather` | 1 | Lisbon, 15.2 °C, Partly cloudy, Open-Meteo | 1.405 s |
-| `get_weather` | 1 | Tokyo, 9 °C, Moderate rain, Open-Meteo | 1.447 s |
+- status `awaiting_approval`;
+- termination reason `approval_pending`;
+- `completedAt: null`;
+- zero executed tool calls;
+- one pending `request_sensitive_action` approval;
+- required permission `actions:request`;
+- an approval ID with a five-minute expiry.
 
-Both executions started at the same moment and overlapped. Total backend execution was 3.44 s, including two model calls; executing the weather calls sequentially would have taken roughly twice as long.
+The pending approval was then submitted through:
 
-- Status: `success`
-- Iterations: 2
-- Tool calls: 2, parallel
-- Retries: 0 tool / 0 provider
-- Fallback used: no
-- Provider usage: 2,254 input + 165 output = 2,419 total tokens
+```http
+POST /api/agent/approvals/:approvalId
+Content-Type: application/json
 
-The same server was started with `RATE_LIMIT_MAX_REQUESTS=1`. The next request received HTTP `429` with `Retry-After: 57` and the structured error `rate_limited`.
+{ "decision": "approve" }
+```
 
-## Current limitations (Stage 4)
+The backend consumed the approval, executed the simulated sensitive tool, and resumed the Agent Loop. The final response was HTTP `200` with status `success`, one successful `request_sensitive_action` tool call, a final model answer, and `approval` removed from the result.
 
-- Four tools; weather is real, but customer records and notes are process-local in-memory fixtures.
+- Trace included `approval_required` followed by `approval_resolved`.
+- The final response explicitly said the action was simulated and had no real side effects.
+- Provider usage across the paused and resumed execution: 2,483 input + 133 output = 2,616 tokens.
+- Total backend elapsed time across the human pause: 2.93 s.
+
+Automated tests also cover rejection, single-use approval consumption, expired approvals, permission denial, and a prompt-injection attempt that still pauses for human approval.
+
+## Current limitations (Stage 5)
+
+- Five tools; weather is real, but customer records and notes are process-local in-memory fixtures.
 - The Agent Loop is bounded by configuration, but it is not persisted across HTTP requests.
+- Pending approvals are process-local, single-use, and expire after `APPROVAL_TTL_MS`; a backend restart loses them.
+- There is no user authentication or approver identity verification. The approval ID is unguessable, but this is an educational model, not a production authorization system.
+- Tool permissions are process configuration, not per-user or per-tenant policies.
 - Tool calls within one assistant response execute in parallel; calls across iterations are sequential by design.
 - Retries and tool timeouts are implemented, but the underlying timed-out operation is not forcibly cancelled unless the tool itself supports cancellation.
-- Rate limiting and note idempotency are in-memory and process-local; they are not correct across multiple backend instances.
+- Rate limiting and note idempotency are in-memory and process-local.
 - Fallback is optional and only used when `DEEPSEEK_FALLBACK_MODEL` is configured.
-- No human approval or tool permissions yet (Stage 5).
+- Prompt injection cannot be eliminated by prompting; the defense here is backend validation, least privilege, approval, and limits.
 - No cross-run conversation memory and no streaming.
 - DeepSeek thinking mode is disabled in the current stage so the tool-call protocol remains explicit.
 
@@ -273,6 +325,7 @@ The same server was started with `RATE_LIMIT_MAX_REQUESTS=1`. The next request r
 - [Stage 2 — Multiple Tools and Dynamic Selection](docs/stage-02-multiple-tools.md)
 - [Stage 3 — Agent Loop and Multi-step Execution](docs/stage-03-agent-loop.md)
 - [Stage 4 — Reliability and Advanced Execution](docs/stage-04-reliability.md)
+- [Stage 5 — Security, Permissions, and Human Control](docs/stage-05-security.md)
 - [DeepSeek Tool Calls guide](https://api-docs.deepseek.com/guides/tool_calls/)
 - [DeepSeek Chat Completion API reference](https://api-docs.deepseek.com/api/create-chat-completion/)
 
@@ -294,6 +347,10 @@ The same server was started with `RATE_LIMIT_MAX_REQUESTS=1`. The next request r
 - Idempotency for a safe side-effecting tool.
 - In-memory rate limiting and the limits of process-local state.
 - Explicit provider fallback without fabricating results.
+- Human-in-the-loop approval for sensitive actions.
+- Backend-enforced tool permissions and least privilege.
+- Defending against prompt injection by placing authority outside the model.
+- Auditable approval and security events.
 - Backend-owned observability and token accounting.
 - Why an LLM must not be trusted as an execution or authorization layer.
 
@@ -308,5 +365,10 @@ The same server was started with `RATE_LIMIT_MAX_REQUESTS=1`. The next request r
 - Rate limiting is in-memory and per client; it returns `429` and `Retry-After`.
 - Note creation requires an idempotency key, preventing duplicate side effects for the same logical operation.
 - Fallback is explicit and observable; the backend never fabricates a fallback answer.
+- Tools declare backend-enforced permissions; the agent's granted permissions are configured with `AGENT_PERMISSIONS`.
+- `request_sensitive_action` requires a separate human approval. The model cannot approve its own request.
+- Approvals are single-use, expire, and are consumed by the backend before execution.
+- Prompt injection is treated as untrusted input: it cannot bypass permissions, approval, validation, or execution limits.
 - Unexpected tool errors are hidden from the model and the client behind safe messages.
 - Request bodies are size-limited, and only known routes are served.
+- This educational approval model does not provide user authentication or approver identity; do not use it as a production authorization system.

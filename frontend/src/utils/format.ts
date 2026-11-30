@@ -53,6 +53,8 @@ export function formatTerminationReason(reason: TerminationReason): string {
       return "Max iterations";
     case "max_tool_calls":
       return "Max tool calls";
+    case "approval_pending":
+      return "Approval pending";
     case "provider_error":
       return "Provider error";
     case "provider_protocol_error":

@@ -73,5 +73,6 @@ export const calculatorTool: ToolDefinition<CalculatorInput> = {
   },
   inputSchema: CalculatorInputSchema,
   timeoutMs: 1000,
+  permissions: ["calculation:execute"],
   execute: (input) => calculate(input),
 };

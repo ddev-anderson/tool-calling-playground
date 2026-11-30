@@ -5,6 +5,7 @@ export type ExecutionStatus =
   | "failed"
   | "rejected"
   | "timed_out"
+  | "awaiting_approval"
   | "incomplete";
 
 export type ToolCallStatus =
@@ -18,6 +19,7 @@ export type ErrorCategory =
   | "validation_error"
   | "unknown_tool"
   | "tool_execution_error"
+  | "permission_error"
   | "provider_error"
   | "provider_protocol_error"
   | "incomplete_execution"
@@ -34,6 +36,7 @@ export type TerminationReason =
   | "final_response"
   | "max_iterations"
   | "max_tool_calls"
+  | "approval_pending"
   | "provider_error"
   | "provider_protocol_error"
   | "internal_error";
@@ -75,6 +78,8 @@ export type TraceEventType =
   | "tool_retry"
   | "tool_execution"
   | "tool_result"
+  | "approval_required"
+  | "approval_resolved"
   | "final_response"
   | "error";
 
@@ -99,6 +104,23 @@ export interface RetrySummary {
   providerRetries: number;
 }
 
+export interface ApprovalToolCall {
+  toolCallId: string;
+  toolName: string;
+  rawArguments: string;
+  arguments: unknown | null;
+  permissions: string[];
+}
+
+export interface ApprovalRequest {
+  approvalId: string;
+  executionId: string;
+  toolCalls: ApprovalToolCall[];
+  permissions: string[];
+  createdAt: string;
+  expiresAt: string;
+}
+
 export interface AgentExecutionResult {
   id: string;
   status: ExecutionStatus;
@@ -111,11 +133,12 @@ export interface AgentExecutionResult {
   usage: TokenUsage | null;
   executionTimeMs: number;
   startedAt: string;
-  completedAt: string;
+  completedAt: string | null;
   limits: AgentLimits;
   terminationReason: TerminationReason;
   retries: RetrySummary;
   fallbackUsed: boolean;
+  approval?: ApprovalRequest;
   trace: TraceEvent[];
   error?: ExecutionError;
 }

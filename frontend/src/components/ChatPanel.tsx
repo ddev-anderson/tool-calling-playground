@@ -97,6 +97,14 @@ export function ChatPanel({
                     <span className="chat-error">
                       {entry.requestError ?? "The request failed."}
                     </span>
+                  ) : execution?.status === "awaiting_approval" ? (
+                    <span className="chat-approval">
+                      Awaiting human approval for{" "}
+                      {execution.approval?.toolCalls
+                        .map((toolCall) => toolCall.toolName)
+                        .join(", ") ?? "a sensitive action"}
+                      .
+                    </span>
                   ) : execution?.finalResponse ? (
                     execution.finalResponse
                   ) : (
@@ -110,6 +118,7 @@ export function ChatPanel({
                     {execution.toolCalls.length} tool{" "}
                     {execution.toolCalls.length === 1 ? "call" : "calls"} ·{" "}
                     {formatDuration(execution.executionTimeMs)}
+                    {execution.approval ? " · approval pending" : ""}
                   </span>
                 ) : null}
               </button>
