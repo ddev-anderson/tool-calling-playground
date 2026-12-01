@@ -135,7 +135,10 @@ function App() {
             </p>
           </div>
         </div>
-        <span className="stage-badge">Stage 5 · Security</span>
+        <span className="stage-badge">
+          <span className="stage-badge-index">[5]</span>
+          Security
+        </span>
       </header>
 
       <main className="workspace">
