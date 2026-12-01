@@ -2,6 +2,9 @@
 
 An educational full-stack laboratory for observing how an LLM requests tools and how a backend validates and executes them.
 
+<img width="1916" height="876" alt="image" src="https://github.com/user-attachments/assets/42bfc2ee-61aa-44f0-a3c4-c833b7c27086" />
+
+
 > The model proposes. The backend validates, authorizes, and executes.
 
 **Current stage:** Stage 5 — security, permissions, and human control.
